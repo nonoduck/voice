@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>課堂分貝展示器（近似 dB SPL）</title>
+  <style>
+    body { 
+      font-family: 'Segoe UI', Arial, sans-serif; 
+      text-align: center; 
+      padding: 20px; 
+      background: #000; 
+      color: #fff; 
+      margin: 0; 
+      height: 100vh; 
+      display: flex; 
+      flex-direction: column; 
+      justify-content: center; 
+      transition: background 0.5s;
+    }
+    h1 { font-size: 3.5em; margin: 0.2em; }
+    #status { font-size: 1.8em; margin: 0.5em; }
+    #db { font-size: 8em; font-weight: bold; margin: 0.3em 0; }
+    progress { width: 90%; height: 60px; margin: 1em auto; }
+    button { 
+      padding: 20px 50px; 
+      font-size: 1.8em; 
+      margin: 15px; 
+      cursor: pointer; 
+      border: none; 
+      border-radius: 10px; 
+    }
+    #fullscreenBtn { background: #444; color: white; }
+    #start { background: #0f0; color: black; }
+    #stop { background: #f00; color: white; }
+    .relax { background: #006400; }    /* 深綠：放鬆 */
+    .normal { background: #8B8000; }   /* 黃綠：正常 */
+    .loud { background: #8B0000; }     /* 紅：注意 */
+  </style>
+</head>
+<body class="relax">
+
+  <h1>課堂分貝展示器</h1>
+  <div id="status">按「開始測量」 → 允許麥克風（適合大螢幕展示）</div>
+  <div id="db">— dB</div>
+  <progress id="bar" value="0" max="120"></progress>
+
+  <div>
+    <button id="fullscreenBtn" onclick="toggleFullscreen()">全螢幕展示</button>
+    <button id="start" onclick="start()">開始測量</button>
+    <button id="stop" onclick="stop()">停止</button>
+  </div>
+
+  <p style="font-size:1.2em; margin-top:2em;">
+    課本參考：<br>
+    0 dB：最小可聽聲音　　50 dB以下：放鬆　　75 dB：下課音量<br>
+    80 dB：手機最大音量　　90 dB：開始傷耳　　100 dB：電競耳機最大　　120 dB：飛機起降
+  </p>
+
+ <script>
+  let audioContext, analyser, microphone, javascriptNode, stream = null;
+  const SPL_OFFSET = 78;  // 保持你上次覺得適合的值，若需再調再說
+
+  // 新增：記錄最大/最小
+  let maxDb = -Infinity;
+  let minDb = Infinity;
+  let hasMeasured = false;  // 避免安靜到完全沒更新
+
+  async function start() {
+    if (stream) return;
+
+    // 重置記錄（每次開始測量都清零）
+    maxDb = -Infinity;
+    minDb = Infinity;
+    hasMeasured = false;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      document.getElementById('status').textContent = '正在監測... (近似 dB SPL，已調整適合你的設備)';
+
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      microphone = audioContext.createMediaStreamSource(stream);
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.8;
+
+      microphone.connect(analyser);
+      javascriptNode = audioContext.createScriptProcessor(2048, 1, 1);
+      analyser.connect(javascriptNode);
+      javascriptNode.connect(audioContext.destination);
+
+      javascriptNode.onaudioprocess = function() {
+        const array = new Uint8Array(analyser.frequencyBinCount);
+        analyser.getByteFrequencyData(array);
+
+        let sum = 0;
+        for (let i = 0; i < array.length; i++) {
+          let val = array[i] / 255;
+          sum += val * val;
+        }
+        let rms = Math.sqrt(sum / array.length);
+        rms = Math.pow(rms, 1.2);  // 保持壓縮
+
+        let dbfs = 20 * Math.log10(rms + 0.000001);
+        let approxSpl = Math.round(dbfs + SPL_OFFSET);
+        approxSpl = Math.max(0, Math.min(140, approxSpl));
+
+        // 更新最大/最小
+        if (approxSpl > 0) {  // 避免極端 0 影響
+          hasMeasured = true;
+          if (approxSpl > maxDb) maxDb = approxSpl;
+          if (approxSpl < minDb) minDb = approxSpl;
+        }
+
+        document.getElementById('db').textContent = approxSpl + " dB";
+        document.getElementById('bar').value = approxSpl;
+
+        // 背景顏色變化
+        const body = document.body;
+        if (approxSpl < 50) {
+          body.className = 'relax';
+        } else if (approxSpl < 75) {
+          body.className = 'normal';
+        } else {
+          body.className = 'loud';
+        }
+      };
+    } catch (err) {
+      alert("麥克風錯誤：" + err.message + "\n請允許權限並檢查設備");
+    }
+  }
+
+  function stop() {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = null;
+    }
+    if (audioContext) audioContext.close();
+
+    let statusText = '已停止';
+    if (hasMeasured) {
+      statusText += `　測量期間：最大 ${maxDb} dB　最小 ${minDb} dB`;
+    } else {
+      statusText += '（無有效測量）';
+    }
+
+    document.getElementById('status').textContent = statusText;
+    document.getElementById('db').textContent = '— dB';
+    document.getElementById('bar').value = 0;
+    document.body.className = 'relax';
+
+    // 重置記錄，為下次準備
+    maxDb = -Infinity;
+    minDb = Infinity;
+    hasMeasured = false;
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(err => console.log(err));
+    } else {
+      document.exitFullscreen();
+    }
+  }
+</script>
+</body>
+</html>
